@@ -1,7 +1,6 @@
 # Sorbobot — improvements
 
-This spec changes Sorbobot as described in `specs/22-sorbobot-implementation/prompt.md`. It includes the spec
-`specs/sorbobot-author-roles/prompt.md` (`roles` parameter), to be implemented as part of the same work.
+This spec changes Sorbobot as described in `specs/22-sorbobot-implementation/prompt.md`.
 
 ## 1. Goal
 
@@ -54,8 +53,11 @@ Change:
 
 ### 3.2 Values of the new fields
 
-- **`roles`** is a comma-separated list of LoC codes (`aut,ctb`). An empty value keeps every role. Use the same filter
-  as `publications-by-theme`.
+- **`roles`** is a comma-separated list of LoC codes (`aut,ctb`). It replaces the roles hard-coded in the Cypher
+  queries (`aut`, `ths`, `spk`): today a supervised thesis or a talk counts as a publication, while `ctb` (the role
+  set when the source does not specify one) is ignored. Use the same filter as `publications-by-theme`. The default
+  value is `""`: a call without `roles` keeps every role. `list-person-top-documents` only returns the requested
+  roles. Update the tool descriptions, which still mention `aut`, `ths` and `spk`.
 - **`doc_type`** is the most specific label of the document. Priority order:
   `Thesis`, `JournalArticle`, `ConferenceArticle`, `BookChapter`, `Proceedings`, `Book`, `Article`.
   Without any of these labels, return `Document`.
@@ -242,7 +244,9 @@ sent by the LLM.
 
 ### 10.1 Researchers
 
-- **Roles**: pass `roles = "aut,ctb"` for experts, totals and expertise, and `aut,ctb,ths,spk` for the profile.
+- **Roles**: always pass `roles` to the four tools of §3.1: `aut,ctb` for experts, totals and expertise, and
+  `aut,ctb,ths,spk` for the profile, which shows supervised theses and talks in their own sections. Treat a document
+  where the researcher has the `ctb` role as a publication they authored.
 - **Duplicates**: in `work_key`, remove a final block in parentheses or brackets, even when followed by punctuation.
 - **Homonyms**: if the second internal candidate of `search-person-by-name` has a score of at least
   `SORBOBOT_HOMONYM_RATIO` (0.8) times the first one's, with a different name, return `ambiguous_person` with
