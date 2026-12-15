@@ -38,13 +38,14 @@ class TaxiClient:
         self.min_query_chars = min_query_chars
         self.timeout = aiohttp.ClientTimeout(total=timeout_seconds)
 
-    async def match_topics(self, text: str) -> list[TopicMatch]:
-        """The topics matched to the text, most similar first."""
+    async def match_topics(self, text: str, similarity_threshold: float | None = None) -> list[TopicMatch]:
+        """The topics matched to the text above the threshold (the floor of the client by default), most similar
+        first."""
         if len(text.strip()) < self.min_query_chars:
             raise QueryTooShortError(f"crisalid-taxi ignores texts shorter than {self.min_query_chars} characters")
         payload = {
             "inputs": [{"id": "query", "text": text}],
-            "similarity_threshold": self.similarity_threshold,
+            "similarity_threshold": self.similarity_threshold if similarity_threshold is None else similarity_threshold,
             "max_topics": self.max_topics,
         }
         try:
@@ -59,4 +60,4 @@ class TaxiClient:
             logger.warning("crisalid-taxi unavailable: %r", exc)
             raise TaxiUnavailableError(f"crisalid-taxi request failed: {exc!r}") from exc
         logger.info("crisalid-taxi matched %d topic(s)", len(topics))
-        return sorted(topics, key=lambda topic: topic.similarity, reverse=True)
+        return sorted(topics, key=lambda topic: (-topic.similarity, topic.uid))

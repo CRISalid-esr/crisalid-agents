@@ -11,8 +11,8 @@ def exploration(taxi, toolbox, judge=None, **settings) -> DomainExploration:
 async def test_domains_of_a_topic_sorted_by_judge_score_then_similarity():
     toolbox = FakeToolbox(topics={"t1", "t2", "t3", "t4"}, counts={"t4": 0})
     judge = FakeTopicJudge({1: 0.7, 2: 0.9, 3: 0.7})
-    result = await exploration(FakeTaxi(["t1", "t2", "t3", "t4"]), toolbox, judge).run("deep learning for images", None)
-    assert result["topic"] == "deep learning for images"
+    result = await exploration(FakeTaxi(["t1", "t2", "t3", "t4"]), toolbox, judge).run("deep learning for image analysis", None)
+    assert result["topic"] == "deep learning for image analysis"
     assert [(d["tag"], d["uid"]) for d in result["domains"]] == [("#1", "t2"), ("#2", "t1"), ("#3", "t3")]
     assert result["domains"][0]["name"] == "T2" and result["domains"][0]["path"].endswith("T2 [Topic]")
 
@@ -24,7 +24,7 @@ async def test_display_limit_and_no_domain():
     judged_out = await exploration(FakeTaxi(["t1"]), toolbox, FakeTopicJudge({1: 0.1})).run("x" * 30, None)
     assert judged_out == {"topic": "x" * 30, "domains": [], "hint": "no_domain"}
     nothing = await exploration(FakeTaxi([]), toolbox, None, judge_threshold=0).run("x" * 30, None)
-    assert nothing["hint"] == "no_domain"
+    assert nothing["hint"] == "no_topic"
     undocumented = await exploration(FakeTaxi(["t1"]), FakeToolbox(topics={"t1"}, counts={"t1": 0}), None, judge_threshold=0).run("x" * 30, None)
     assert undocumented["hint"] == "no_document"
 
@@ -41,7 +41,11 @@ async def test_displayed_names_are_resolved_without_taxi_or_judge():
         "Topic Modeling", "Unknown Name", "Artificial Intelligence", " Logic, Reasoning, and Knowledge ", "",
     ])
     assert result["topic"] is None
+    # "Artificial Intelligence" resolves to a SubField without publications here: described only when documented.
     assert [(d["tag"], d["uid"]) for d in result["domains"]] == [("#1", "t2"), ("#2", "t1")]
-    assert taxi.queries == [] and judge.calls == []
+    assert result["domains"][0]["path"].endswith("T2 [Topic]")  # the exploration is the answer that shows paths
+    # The unknown name only reaches taxi for suggestions: t9 has no publication, so none is offered.
+    assert taxi.queries == ["Research domain: Unknown Name"] and judge.calls == []
+    assert result["unresolved"] == ["Unknown Name"] and "candidates" not in result
     nothing = await exploration(taxi, toolbox, judge).run(None, ["Unknown Name"])
-    assert nothing == {"topic": None, "domains": [], "hint": "no_domain"}
+    assert nothing == {"topic": None, "domains": [], "hint": "no_domain", "unresolved": ["Unknown Name"]}

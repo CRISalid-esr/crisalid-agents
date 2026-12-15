@@ -1,8 +1,7 @@
-"""Domain exploration: what research domains cover (§5.4 of the spec)."""
-
-import asyncio
+"""Domain exploration: what research domains cover (§5.4 of the spec). The only answer that displays full paths."""
 
 from agents.sorbobot.config import SorbobotSettings
+from agents.sorbobot.corrections import DomainResolver
 from agents.sorbobot.topics import TopicFinder
 
 
@@ -11,29 +10,32 @@ class DomainExploration:
         self._finder = finder
         self._toolbox = toolbox
         self._settings = settings
+        self._resolver = DomainResolver(finder, toolbox, settings)
 
-    async def run(self, topic_text: str | None, domain_names: list[str] | None) -> dict:
+    async def run(self, topic_text: str | None, domain_names: list[str] | None, facets=()) -> dict:
+        extra: dict = {}
         if domain_names:
-            topics = await self._by_names(domain_names)
+            resolution = await self._resolver.resolve(domain_names, suggest=True)
+            topics = await self._finder.describe([name.uid for name in resolution.resolved])
             subject = None
+            if resolution.unresolved:
+                extra["unresolved"] = resolution.unresolved
+            if resolution.candidates:
+                extra["candidates"] = resolution.candidates
         else:
-            selection = await self._finder.select(topic_text or "")
+            selection = await self._finder.select(topic_text or "", list(facets or []))
             if selection.hint:
                 return {"topic": topic_text, "domains": [], "hint": selection.hint}
-            topics = sorted(selection.kept, key=lambda t: (-(t.judge_score or 0.0), -(t.similarity or 0.0)))
+            topics = sorted(selection.kept, key=lambda t: (-(t.judge_score or 0.0), -(t.similarity or 0.0), t.uid))
             subject = topic_text
+            if selection.relaxed:
+                extra["relaxed"] = True
         if not topics:
-            return {"topic": subject, "domains": [], "hint": "no_domain"}
+            return {"topic": subject, "domains": [], **({} if extra.get("candidates") else {"hint": "no_domain"}),
+                    **extra}
         shown = topics[: self._settings.explore_max_domains]
-        return {"topic": subject, "domains": [topic.as_domain(number).as_dict() for number, topic in enumerate(shown, 1)]}
-
-    async def _by_names(self, names: list[str]):
-        """The Topic concepts whose label is one of the names, in the order of the names; unknown names are dropped."""
-        wanted = [str(name).strip() for name in names if str(name).strip()]
-        found = await asyncio.gather(*(self._toolbox.search_concepts_by_name(name) for name in wanted))
-        uids: list[str] = []
-        for rows in found:
-            for row in rows:
-                if row.get("type") == "Topic" and row["uid"] not in uids:
-                    uids.append(row["uid"])
-        return await self._finder.describe(uids)
+        return {
+            "topic": subject,
+            "domains": [topic.as_domain(number).as_dict(with_path=True) for number, topic in enumerate(shown, 1)],
+            **extra,
+        }

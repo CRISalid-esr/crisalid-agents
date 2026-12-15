@@ -3,10 +3,24 @@
 import asyncio
 import json
 
+from collections import defaultdict
+
 from agents.sorbobot.config import SorbobotSettings
-from agents.sorbobot.models import Concept, DocumentSummary, EvidenceRow, PersonConcept, PersonDocument, PersonHit, TopicMatch
-from agents.sorbobot.taxi import TaxiUnavailableError
-from agents.sorbobot.toolbox import REQUIRED_TOOLS, GraphUnavailableError
+from agents.sorbobot.models import (
+    Concept,
+    DocumentSummary,
+    EvidenceRow,
+    PersonConcept,
+    PersonDocument,
+    PersonHit,
+    ThemeContributor,
+    ThemeDocument,
+    TopicMatch,
+)
+from agents.sorbobot.taxi import QueryTooShortError, TaxiUnavailableError
+from agents.sorbobot.toolbox import REQUIRED_TOOLS, SEMANTIC_TOOL, GraphUnavailableError
+from common.embedding import EmbeddingServiceError
+from tests.fake_llm import ScriptedChatModel
 
 
 def make_settings(**overrides) -> SorbobotSettings:
@@ -15,32 +29,82 @@ def make_settings(**overrides) -> SorbobotSettings:
 
 
 def evidence(person_uid: str, doc_uid: str, topic_uid: str, similarity: float = 0.8, date="2024-01-01",
-             title: str | None = None) -> EvidenceRow:
+             title: str | None = None, doc_type: str | None = None) -> EvidenceRow:
     return EvidenceRow(
         person_uid=person_uid, display_name=person_uid.replace("-", " ").title(), doc_uid=doc_uid,
         doc_title=title if title is not None else f"Title of {doc_uid}", publication_date=date, topic_uid=topic_uid,
-        similarity=similarity,
+        similarity=similarity, doc_type=doc_type,
     )
 
 
-def document(uid: str, concepts=("t1",), roles=("aut",), date="2021-05-01", title: str | None = None) -> PersonDocument:
+def document(uid: str, concepts=("t1",), roles=("aut",), date="2021-05-01", title: str | None = None,
+             doc_type: str | None = None) -> PersonDocument:
     return PersonDocument(uid=uid, title=title if title is not None else f"Title of {uid}", publication_date=date,
-                          concept_uids=list(concepts), roles=list(roles))
+                          concept_uids=list(concepts), roles=list(roles), doc_type=doc_type)
+
+
+def theme_document(uid: str, score: float, *authors: str, date="2024", title: str | None = None) -> ThemeDocument:
+    return ThemeDocument(uid=uid, title=title if title is not None else f"Title of {uid}", publication_date=date,
+                         score=score, contributors=tuple(ThemeContributor(a, a.replace("-", " ").title()) for a in authors))
 
 
 class FakeTaxi:
-    """Matches the given topics in this order, with similarities 0.9, 0.8, 0.7…"""
+    """Matches the given topics in this order, with similarities 0.9, 0.89, 0.88… (all within the default margin).
 
-    def __init__(self, uids=(), unavailable: bool = False):
-        self.matches = [TopicMatch(uid, round(0.9 - 0.1 * index, 2)) for index, uid in enumerate(uids)]
+    ``matches`` gives explicit ``(uid, similarity)`` pairs instead; ``by_text`` answers per text (other texts get
+    the default matches). Texts shorter than ``min_chars`` are refused like the real client does.
+    """
+
+    def __init__(self, uids=(), unavailable: bool = False, matches=None, by_text=None, min_chars: int = 25):
+        if matches is None:
+            matches = [(uid, round(0.9 - 0.01 * index, 2)) for index, uid in enumerate(uids)]
+        self.matches = [TopicMatch(uid, similarity) for uid, similarity in matches]
+        self.by_text = {text: [TopicMatch(uid, sim) for uid, sim in pairs] for text, pairs in (by_text or {}).items()}
         self.unavailable = unavailable
+        self.min_chars = min_chars
         self.queries: list[str] = []
+        self.thresholds: list[float | None] = []
 
-    async def match_topics(self, text: str):
+    async def match_topics(self, text: str, similarity_threshold: float | None = None):
         self.queries.append(text)
+        self.thresholds.append(similarity_threshold)
         if self.unavailable:
             raise TaxiUnavailableError("taxi is down")
-        return list(self.matches)
+        if len(text.strip()) < self.min_chars:
+            raise QueryTooShortError(text)
+        matches = self.by_text.get(text, self.matches)
+        if similarity_threshold is not None:
+            matches = [m for m in matches if m.similarity >= similarity_threshold]
+        return sorted(matches, key=lambda m: (-m.similarity, m.uid))
+
+
+class FakeEmbedder:
+    """An embedding provider answering a fixed vector, or failing."""
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+        self.texts: list[str] = []
+
+    async def embed_text(self, text: str) -> list[float]:
+        self.texts.append(text)
+        if self.fail:
+            raise EmbeddingServiceError("embedding service down")
+        return [0.1, 0.2, 0.3]
+
+
+class RecordingChatModel(ScriptedChatModel):
+    """A scripted model that also records the keyword arguments of each call (temperature, seed, max_tokens…)."""
+
+    kwargs: list[dict] = []
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.kwargs.append({k: v for k, v in kwargs.items() if k != "tools"})
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+    async def _astream(self, messages, stop=None, run_manager=None, **kwargs):
+        self.kwargs.append({k: v for k, v in kwargs.items() if k != "tools"})
+        async for chunk in super()._astream(messages, stop, run_manager, **kwargs):
+            yield chunk
 
 
 class FakeTopicJudge:
@@ -74,7 +138,9 @@ class FakeToolbox:
     """Answers from dictionaries. Every known topic has 2 documents unless ``counts`` says otherwise."""
 
     def __init__(self, topics=(), counts=None, siblings=None, names=None, evidence=(), totals=None, persons=(),
-                 person_concepts=(), person_documents=(), summaries=None, fail: Exception | None = None):
+                 person_concepts=(), person_documents=(), summaries=None, fail: Exception | None = None,
+                 current_person: PersonHit | None = None, current_person_error: Exception | None = None,
+                 theme_documents=(), theme_error: Exception | None = None):
         self.topics = set(topics)
         self.counts = counts or {}
         self.siblings = siblings or {}
@@ -86,7 +152,12 @@ class FakeToolbox:
         self.person_documents = list(person_documents)
         self.summaries = summaries or {}
         self.fail = fail
+        self.current_person = current_person
+        self.current_person_error = current_person_error
+        self.theme_documents = list(theme_documents)
+        self.theme_error = theme_error
         self.calls: list[tuple] = []
+        self.roles: dict[str, list[str]] = defaultdict(list)  # method -> roles argument of each call
 
     def _record(self, *call):
         self.calls.append(call)
@@ -114,12 +185,14 @@ class FakeToolbox:
         self._record("search_concepts_by_name", name)
         return list(self.names.get(name, []))
 
-    async def list_expert_evidence(self, uids, similarity_threshold):
+    async def list_expert_evidence(self, uids, similarity_threshold, roles=""):
+        self.roles["list_expert_evidence"].append(roles)
         self._record("list_expert_evidence", sorted(uids), similarity_threshold)
         wanted = set(uids)
         return [row for row in self.evidence if row.topic_uid in wanted and row.similarity >= similarity_threshold]
 
-    async def get_publication_counts(self, person_uids):
+    async def get_publication_counts(self, person_uids, roles=""):
+        self.roles["get_publication_counts"].append(roles)
         self._record("get_publication_counts", list(person_uids))
         return {uid: self.totals[uid] for uid in person_uids if uid in self.totals}
 
@@ -127,13 +200,28 @@ class FakeToolbox:
         self._record("search_persons", name, max_results)
         return self.persons[:max_results]
 
-    async def list_person_concepts(self, person_uid, similarity_threshold, limit):
+    async def get_current_person(self):
+        self._record("get_current_person")
+        if self.current_person_error is not None:
+            raise self.current_person_error
+        return self.current_person
+
+    async def publications_by_theme(self, theme, vector, limit, roles):
+        self.roles["publications_by_theme"].append(roles)
+        self._record("publications_by_theme", theme, limit)
+        if self.theme_error is not None:
+            raise self.theme_error
+        return self.theme_documents[:limit]
+
+    async def list_person_concepts(self, person_uid, similarity_threshold, limit, roles=""):
+        self.roles["list_person_concepts"].append(roles)
         self._record("list_person_concepts", person_uid, similarity_threshold, limit)
         return self.person_concepts[:limit]
 
-    async def list_person_documents(self, person_uid, concept_uids, similarity_threshold, limit):
+    async def list_person_documents(self, person_uid, concept_uids, similarity_threshold, limit, roles=""):
+        self.roles["list_person_documents"].append(roles)
         self._record("list_person_documents", person_uid, list(concept_uids), similarity_threshold, limit)
-        return [PersonDocument(d.uid, d.title, d.publication_date, list(d.concept_uids), list(d.roles))
+        return [PersonDocument(d.uid, d.title, d.publication_date, list(d.concept_uids), list(d.roles), d.doc_type)
                 for d in self.person_documents[:limit]]
 
     async def get_document_summaries(self, uids):
@@ -141,8 +229,8 @@ class FakeToolbox:
         return {uid: self.summaries[uid] for uid in uids if uid in self.summaries}
 
 
-def internal(uid: str, name: str, score: float = 1.0) -> PersonHit:
-    return PersonHit(uid=uid, display_name=name, external=False, score=score)
+def internal(uid: str, name: str, score: float = 1.0, laboratories=()) -> PersonHit:
+    return PersonHit(uid=uid, display_name=name, external=False, score=score, laboratories=tuple(laboratories))
 
 
 def external(uid: str, name: str, score: float = 2.0) -> PersonHit:
@@ -176,9 +264,11 @@ class FakeMCPTool:
         return self.response
 
 
-def mcp_toolset(**responses) -> list[FakeMCPTool]:
-    """Every required tool, answering ``null`` unless a response is given (keys use underscores)."""
-    return [FakeMCPTool(name, responses.get(name.replace("-", "_"), "null")) for name in REQUIRED_TOOLS]
+def mcp_toolset(semantic: bool = False, **responses) -> list[FakeMCPTool]:
+    """Every required tool (and ``publications-by-theme`` when ``semantic``), answering ``null`` unless a response is
+    given (keys use underscores)."""
+    names = REQUIRED_TOOLS + ((SEMANTIC_TOOL,) if semantic else ())
+    return [FakeMCPTool(name, responses.get(name.replace("-", "_"), "null")) for name in names]
 
 
 __all__ = ["GraphUnavailableError"]

@@ -24,12 +24,12 @@ async def test_experts_domains_tags_and_recent_publications():
         totals={"alice": 5, "bob": 40},
     )
     judge = FakeTopicJudge({1: 0.9, 2: 0.7})
-    result = await search(FakeTaxi(["t1", "t2", "t3"]), toolbox, judge).run(TOPIC)
+    result = await search(FakeTaxi(["t1", "t2", "t3"]), toolbox, judge, min_expert_score=0).run(TOPIC)
 
     assert result["topic"] == TOPIC and result["ranking_method"] == "weighted_relevance" and "hint" not in result
     assert [d["tag"] for d in result["domains"]] == ["#1", "#2"]
     assert result["domains"][0] == {
-        "tag": "#1", "uid": "t1", "name": "T1", "path": "Science [Domain] > Field [Field] > Sub [SubField] > T1 [Topic]",
+        "tag": "#1", "uid": "t1", "name": "T1", "label": "T1 (Sub)",
         "nb_publications": 2, "definition": result["domains"][0]["definition"],
     }
     assert result["domains"][0]["definition"].endswith("…") and len(result["domains"][0]["definition"]) <= 301
@@ -71,13 +71,13 @@ async def test_a_failing_judge_keeps_every_documented_topic_and_adds_no_sibling(
 async def test_topics_without_publications_give_no_document():
     toolbox = FakeToolbox(topics={"t1"}, counts={"t1": 0})
     result = await search(FakeTaxi(["t1"]), toolbox, FakeTopicJudge({1: 1.0})).run(TOPIC)
-    assert result == {"topic": TOPIC, "experts": [], "hint": "no_document"}
+    assert (result["topic"], result["experts"], result["hint"]) == (TOPIC, [], "no_document")
 
 
 async def test_no_match_or_no_evidence_gives_no_expert():
-    assert (await search(FakeTaxi([]), FakeToolbox(), FakeTopicJudge({})).run(TOPIC))["hint"] == "no_expert"
+    assert (await search(FakeTaxi([]), FakeToolbox(), FakeTopicJudge({})).run(TOPIC))["hint"] == "no_topic"
     result = await search(FakeTaxi(["t1"]), FakeToolbox(topics={"t1"}), FakeTopicJudge({1: 0.9})).run(TOPIC)
-    assert result == {"topic": TOPIC, "experts": [], "hint": "no_expert"}
+    assert (result["topic"], result["experts"], result["hint"]) == (TOPIC, [], "no_expert")
     judged_out = await search(FakeTaxi(["t1"]), FakeToolbox(topics={"t1"}, evidence=[evidence("a", "d", "t1")]),
                               FakeTopicJudge({1: 0.1})).run(TOPIC)
     assert judged_out["hint"] == "no_expert"
@@ -134,3 +134,20 @@ async def test_taxi_errors_propagate():
 
     with pytest.raises(TaxiUnavailableError):
         await search(FakeTaxi(unavailable=True), FakeToolbox(), None, judge_threshold=0).run(TOPIC)
+
+
+async def test_roles_display_threshold_and_labels():
+    toolbox = FakeToolbox(
+        topics={"t1"}, totals={"alice": 1, "bob": 1},
+        evidence=[evidence("alice", "d1", "t1", 0.9, "2026"), evidence("bob", "d2", "t1", 0.9, "1990")],
+    )
+    result = await search(FakeTaxi(["t1"]), toolbox, None, judge_threshold=0).run(TOPIC)
+    # bob's 1990 publication weighs 2^(-36/5): his rounded score is 0, under SORBOBOT_MIN_EXPERT_SCORE.
+    assert [e["person_uid"] for e in result["experts"]] == ["alice"]
+    assert result["domains"][0]["label"] == "T1 (Sub)" and "path" not in result["domains"][0]
+    assert toolbox.roles["list_expert_evidence"] == ["aut,ctb"] and toolbox.roles["get_publication_counts"] == ["aut,ctb"]
+    shown = await search(FakeTaxi(["t1"]), toolbox, None, judge_threshold=0, min_expert_score=0).run(TOPIC)
+    assert [e["person_uid"] for e in shown["experts"]] == ["alice", "bob"]
+    hidden = await search(FakeTaxi(["t1"]), FakeToolbox(topics={"t1"}, evidence=[evidence("bob", "d2", "t1", 0.0)]),
+                          None, judge_threshold=0).run(TOPIC)
+    assert hidden["experts"] == [] and hidden["hint"] == "no_expert"

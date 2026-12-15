@@ -83,3 +83,17 @@ def test_read_result():
     assert read_result('{"a": 1}') == {"a": 1}
     assert read_result([{"type": "text", "text": '{"a": '}, {"type": "text", "text": "2}"}]) == {"a": 2}
     assert read_result("[1, 2]") is None and read_result("not json") is None and read_result(None) is None
+
+
+async def test_facets_are_cleaned_capped_and_sent_to_taxi():
+    taxi = FakeTaxi(["t1"])
+    tools = tools_with(taxi, max_facets=2)
+    facets = [" pension systems  and retirement ", LONG_TOPIC, "", "Pension systems and retirement",
+              "European Union social policy", "a third facet that is over the cap"]
+    result = await call(tools, "find_domain_experts", topic=LONG_TOPIC, facets=facets, language="en")
+    assert result["facets"] == ["pension systems and retirement", "European Union social policy"]
+    assert sorted(taxi.queries) == sorted([LONG_TOPIC, *result["facets"]])
+    taxi.queries.clear()
+    explored = await call(tools, "explore_domains", topic=LONG_TOPIC, facets=["European Union social policy"], language="en")
+    assert explored["domains"] and sorted(taxi.queries) == sorted([LONG_TOPIC, "European Union social policy"])
+    assert {"facets", "exclude_domains", "include_domains", "new_search", "type_weights"} <= set(tools["find_domain_experts"].args)

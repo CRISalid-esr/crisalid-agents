@@ -17,9 +17,12 @@ from agents.sorbobot.models import (
     PersonConcept,
     PersonDocument,
     PersonHit,
+    ThemeContributor,
+    ThemeDocument,
     as_int,
     as_number,
 )
+from agents.sorbobot.semantic import THEME_PARAMETER, THEME_VECTOR_PARAMETER
 from common.mcp_toolbox_client import MCPToolboxClient
 
 logger = logging.getLogger(__name__)
@@ -35,7 +38,10 @@ REQUIRED_TOOLS = (
     "list-person-research-concepts",
     "list-person-top-documents",
     "list-document-summaries",
+    "get-current-person",
 )
+# Needed only when the semantic search of find_domain_experts is enabled (SORBOBOT_SEMANTIC_CHANNEL).
+SEMANTIC_TOOL = "publications-by-theme"
 
 
 class GraphUnavailableError(Exception):
@@ -50,12 +56,31 @@ def _joined(uids) -> str:
     return ",".join(str(uid).strip() for uid in uids if str(uid).strip())
 
 
+def _laboratories(value) -> tuple[str, ...]:
+    """Display labels of the laboratories of a person row: short label, else long label."""
+    labels = []
+    for lab in value if isinstance(value, list) else []:
+        if not isinstance(lab, dict):
+            continue
+        names = [str(n) for n in (lab.get("short_labels") or []) + (lab.get("long_labels") or []) if n]
+        if names and names[0] not in labels:
+            labels.append(names[0])
+    return tuple(labels)
+
+
+def _person(row: dict) -> PersonHit:
+    return PersonHit(uid=str(row["uid"]), display_name=str(row.get("display_name") or ""),
+                     external=bool(row.get("external")), score=as_number(row.get("score")) or 0.0,
+                     laboratories=_laboratories(row.get("laboratories")))
+
+
 class SorbobotToolbox:
-    def __init__(self, tools, timeout_seconds: float, topic_sources: str = ""):
+    def __init__(self, tools, timeout_seconds: float, topic_sources: str = "", semantic: bool = False):
         by_name = {tool.name: tool for tool in tools}
-        missing = [name for name in REQUIRED_TOOLS if name not in by_name]
+        required = REQUIRED_TOOLS + ((SEMANTIC_TOOL,) if semantic else ())
+        missing = [name for name in required if name not in by_name]
         if missing:
-            raise MissingToolsError(f"The MCP toolset lacks the tool(s) {missing}; Sorbobot needs {list(REQUIRED_TOOLS)}")
+            raise MissingToolsError(f"The MCP toolset lacks the tool(s) {missing}; Sorbobot needs {list(required)}")
         self._tools = by_name
         self.timeout_seconds = timeout_seconds
         # Comma-separated HAS_TOPIC sources passed to every tool filtering publication-to-topic links; "" keeps all.
@@ -122,11 +147,11 @@ class SorbobotToolbox:
         return [{"uid": str(row["uid"]), "name": str(row.get("name") or ""), "type": str(row.get("type") or "")}
                 for row in rows if row.get("uid")]
 
-    async def list_expert_evidence(self, uids, similarity_threshold: float) -> list[EvidenceRow]:
+    async def list_expert_evidence(self, uids, similarity_threshold: float, roles: str = "") -> list[EvidenceRow]:
         if not uids:
             return []
         rows = await self._rows("list-concept-expert-evidence", uids=_joined(uids),
-                                similarity_threshold=similarity_threshold, sources=self.topic_sources)
+                                similarity_threshold=similarity_threshold, sources=self.topic_sources, roles=roles)
         evidence = []
         for row in rows:
             similarity = as_number(row.get("similarity"))
@@ -136,35 +161,64 @@ class SorbobotToolbox:
                 person_uid=str(row["person_uid"]), display_name=str(row.get("display_name") or row["person_uid"]),
                 doc_uid=str(row["doc_uid"]), doc_title=str(row.get("doc_title") or ""),
                 publication_date=row.get("publication_date"), topic_uid=str(row["topic_uid"]), similarity=similarity,
+                doc_type=row.get("doc_type") or None,
             ))
         return evidence
 
-    async def get_publication_counts(self, person_uids) -> dict[str, int]:
+    async def get_publication_counts(self, person_uids, roles: str = "") -> dict[str, int]:
         if not person_uids:
             return {}
-        rows = await self._rows("get-person-publication-counts", person_uids=_joined(person_uids))
+        rows = await self._rows("get-person-publication-counts", person_uids=_joined(person_uids), roles=roles)
         return {str(row["person_uid"]): as_int(row.get("nb_publications_total"))
                 for row in rows if row.get("person_uid")}
 
     async def search_persons(self, name: str, max_results: int) -> list[PersonHit]:
         rows = await self._rows("search-person-by-name", name=name, max_results=max_results)
-        return [PersonHit(uid=str(row["uid"]), display_name=str(row.get("display_name") or ""),
-                          external=bool(row.get("external")), score=as_number(row.get("score")) or 0.0)
-                for row in rows if row.get("uid")]
+        return [_person(row) for row in rows if row.get("uid")]
 
-    async def list_person_concepts(self, person_uid: str, similarity_threshold: float, limit: int) -> list[PersonConcept]:
+    async def get_current_person(self) -> PersonHit | None:
+        """The signed-in person, read by the toolbox from the user's token; None when the toolbox knows no user."""
+        rows = await self._rows("get-current-person")
+        return next((_person(row) for row in rows if row.get("uid")), None)
+
+    async def publications_by_theme(self, theme: str, vector: list[float], limit: int, roles: str) -> list[ThemeDocument]:
+        """The documents closest to the theme (titles and abstracts), with their internal contributors."""
+        arguments = {THEME_PARAMETER: theme, THEME_VECTOR_PARAMETER: vector}
+        rows = await self._rows(SEMANTIC_TOOL, **arguments, limit=limit, use_abstract=True, internal_only=True,
+                                roles=roles)
+        documents = []
+        for row in rows:
+            score = as_number(row.get("score"))
+            if not row.get("uid") or score is None:
+                continue
+            titles = [str(t) for t in row.get("titles") or [] if t] if isinstance(row.get("titles"), list) else []
+            contributors = []
+            for person in row.get("contributors") or []:
+                if isinstance(person, dict) and person.get("uid") and person.get("external") is False:
+                    contributor = ThemeContributor(str(person["uid"]), str(person.get("name") or person["uid"]))
+                    if contributor not in contributors:
+                        contributors.append(contributor)
+            documents.append(ThemeDocument(uid=str(row["uid"]), title=titles[0] if titles else "",
+                                           publication_date=row.get("publication_date"), score=score,
+                                           contributors=tuple(contributors)))
+        return documents
+
+    async def list_person_concepts(self, person_uid: str, similarity_threshold: float, limit: int,
+                                   roles: str = "") -> list[PersonConcept]:
         rows = await self._rows("list-person-research-concepts", person_uid=person_uid,
-                                similarity_threshold=similarity_threshold, limit=limit, sources=self.topic_sources)
+                                similarity_threshold=similarity_threshold, limit=limit, sources=self.topic_sources,
+                                roles=roles)
         return [PersonConcept(uid=str(row["domain_uid"]), name=str(row.get("domain_name") or ""),
                               nb_publications=as_int(row.get("nb_publications")))
                 for row in rows if row.get("domain_uid")]
 
     async def list_person_documents(self, person_uid: str, concept_uids, similarity_threshold: float,
-                                    limit: int) -> list[PersonDocument]:
+                                    limit: int, roles: str = "") -> list[PersonDocument]:
         if not concept_uids:
             return []
         rows = await self._rows("list-person-top-documents", person_uid=person_uid, concept_uids=_joined(concept_uids),
-                                similarity_threshold=similarity_threshold, limit=limit, sources=self.topic_sources)
+                                similarity_threshold=similarity_threshold, limit=limit, sources=self.topic_sources,
+                                roles=roles)
         documents = []
         for row in rows:
             if not row.get("doc_uid"):
@@ -175,6 +229,7 @@ class SorbobotToolbox:
                 uid=str(row["doc_uid"]), title=str(row.get("title") or ""), publication_date=row.get("publication_date"),
                 concept_uids=[str(uid) for uid in concepts] if isinstance(concepts, list) else [],
                 roles=[str(role) for role in roles] if isinstance(roles, list) else [],
+                doc_type=row.get("doc_type") or None,
             ))
         return documents
 
@@ -202,10 +257,11 @@ class ToolboxConnection:
     """
 
     def __init__(self, toolbox_url: str | None, toolset: str, timeout_seconds: float, factory=None,
-                 topic_sources: str = ""):
+                 topic_sources: str = "", semantic: bool = False):
         self._factory = factory or (lambda: MCPToolboxClient(toolbox_url=toolbox_url, toolset_name=toolset))
         self.timeout_seconds = timeout_seconds
         self.topic_sources = topic_sources
+        self.semantic = semantic
         self._clients: dict[asyncio.AbstractEventLoop, MCPToolboxClient] = {}
         self._toolboxes: dict[asyncio.AbstractEventLoop, SorbobotToolbox] = {}
         self._leases: dict[asyncio.AbstractEventLoop, int] = defaultdict(int)
@@ -223,7 +279,7 @@ class ToolboxConnection:
             except Exception as exc:  # noqa: BLE001 — the toolbox is unreachable: one error for the user
                 logger.warning("MCP toolbox unavailable: %r", exc)
                 raise GraphUnavailableError(f"MCP toolbox unavailable: {exc!r}") from exc
-            toolbox = SorbobotToolbox(tools, self.timeout_seconds, self.topic_sources)
+            toolbox = SorbobotToolbox(tools, self.timeout_seconds, self.topic_sources, self.semantic)
             self._clients[loop] = client
             self._toolboxes[loop] = toolbox
         return toolbox

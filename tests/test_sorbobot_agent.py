@@ -12,7 +12,7 @@ from agents.sorbobot.config import ConfigurationError
 from agents.sorbobot.toolbox import ToolboxConnection
 from common.agent import ToolCall, ToolResult
 from tests.fake_llm import ScriptedChatModel, tool_call_message
-from tests.sorbobot_fakes import FakeTaxi, FakeToolbox, evidence, internal, make_settings, mcp_toolset
+from tests.sorbobot_fakes import FakeEmbedder, FakeTaxi, FakeToolbox, evidence, internal, make_settings, mcp_toolset
 
 TOPIC = "machine learning for medical imaging"
 
@@ -27,7 +27,7 @@ def fakes():
 def agent_with(responses, **settings):
     llm = ScriptedChatModel(responses=responses, calls=[])
     taxi, toolbox = fakes()
-    return create_agent(llm=llm, settings=make_settings(judge_threshold=0, **settings), taxi=taxi, toolbox=toolbox), llm
+    return create_agent(embedder=FakeEmbedder(), llm=llm, settings=make_settings(judge_threshold=0, **settings), taxi=taxi, toolbox=toolbox), llm
 
 
 def test_tool_call_is_announced_before_its_result_then_the_answer_streams():
@@ -57,7 +57,7 @@ def test_empty_and_too_long_messages_are_answered_without_the_llm():
 
 def test_a_technical_error_is_displayed_in_the_turn_language_without_a_new_llm_call():
     llm = ScriptedChatModel(responses=[tool_call_message("find_domain_experts", {"topic": TOPIC, "language": "fr"})], calls=[])
-    agent = create_agent(llm=llm, settings=make_settings(judge_threshold=0), taxi=FakeTaxi(unavailable=True), toolbox=FakeToolbox())
+    agent = create_agent(embedder=FakeEmbedder(), llm=llm, settings=make_settings(judge_threshold=0), taxi=FakeTaxi(unavailable=True), toolbox=FakeToolbox())
     events = list(agent.stream([HumanMessage(content="Qui travaille sur l'imagerie médicale ?")]))
     assert json.loads([e for e in events if isinstance(e, ToolResult)][0].result) == {"error": "taxi_unavailable", "language": "fr"}
     assert "".join(e for e in events if isinstance(e, str)).startswith("Le service d'appariement des thématiques est indisponible")
@@ -81,12 +81,12 @@ class EmptyModel(ScriptedChatModel):
 def test_llm_failures_are_translated_messages():
     taxi, toolbox = fakes()
     down = UnavailableModel(responses=[], calls=[])
-    agent = create_agent(llm=down, settings=make_settings(judge_threshold=0), taxi=taxi, toolbox=toolbox)
+    agent = create_agent(embedder=FakeEmbedder(), llm=down, settings=make_settings(judge_threshold=0), taxi=taxi, toolbox=toolbox)
     text = "".join(e for e in agent.stream([HumanMessage(content="Who works on imaging?")]) if isinstance(e, str))
     assert text == "The language model is currently unavailable. Please try again later." and len(down.calls) == 1
 
     empty = EmptyModel(responses=[], calls=[])
-    agent = create_agent(llm=empty, settings=make_settings(judge_threshold=0), taxi=taxi, toolbox=toolbox)
+    agent = create_agent(embedder=FakeEmbedder(), llm=empty, settings=make_settings(judge_threshold=0), taxi=taxi, toolbox=toolbox)
     text = "".join(e for e in agent.stream([HumanMessage(content="Who works on imaging?")]) if isinstance(e, str))
     assert text == "The language model returned no answer. Please try again." and len(empty.calls) == 3
 
@@ -102,7 +102,7 @@ def test_llm_failure_after_a_tool_uses_the_language_of_the_turn():
 
     llm = FailsAfterTool(responses=[tool_call_message("get_person_expertise", {"person_name": "Alice", "language": "fr"})], calls=[])
     taxi, toolbox = fakes()
-    agent = create_agent(llm=llm, settings=make_settings(judge_threshold=0), taxi=taxi, toolbox=toolbox)
+    agent = create_agent(embedder=FakeEmbedder(), llm=llm, settings=make_settings(judge_threshold=0), taxi=taxi, toolbox=toolbox)
     text = "".join(e for e in agent.stream([HumanMessage(content="Que fait Alice ?")]) if isinstance(e, str))
     assert text == "Le modèle de langue est indisponible pour le moment. Merci de réessayer plus tard."
 
@@ -136,7 +136,7 @@ def test_two_first_messages_on_two_event_loops_share_one_runtime():
 
     connection = ToolboxConnection(None, "sorbobot", 1.0, factory=FakeMCPClient)
     llm = RuleBasedModel(responses=[], calls=[])
-    agent = create_agent(llm=llm, settings=make_settings(judge_threshold=0), taxi=FakeTaxi(), toolbox=connection)
+    agent = create_agent(embedder=FakeEmbedder(), llm=llm, settings=make_settings(judge_threshold=0), taxi=FakeTaxi(), toolbox=connection)
     collected, errors = {}, []
 
     def run(key):
@@ -162,7 +162,7 @@ def test_two_first_messages_on_two_event_loops_share_one_runtime():
 
 def test_configuration_errors_fail_the_first_message(monkeypatch):
     monkeypatch.delenv("CRISALID_TAXI_URL", raising=False)
-    agent = create_agent(llm=ScriptedChatModel(responses=[], calls=[]))
+    agent = create_agent(embedder=FakeEmbedder(), llm=ScriptedChatModel(responses=[], calls=[]))
     try:
         asyncio.run(agent.get_graph())
     except ConfigurationError as exc:
