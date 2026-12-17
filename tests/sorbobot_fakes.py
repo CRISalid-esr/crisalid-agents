@@ -140,7 +140,7 @@ class FakeToolbox:
     def __init__(self, topics=(), counts=None, siblings=None, names=None, evidence=(), totals=None, persons=(),
                  person_concepts=(), person_documents=(), summaries=None, fail: Exception | None = None,
                  current_person: PersonHit | None = None, current_person_error: Exception | None = None,
-                 theme_documents=(), theme_error: Exception | None = None):
+                 theme_documents=(), theme_error: Exception | None = None, document_types=None):
         self.topics = set(topics)
         self.counts = counts or {}
         self.siblings = siblings or {}
@@ -156,6 +156,7 @@ class FakeToolbox:
         self.current_person_error = current_person_error
         self.theme_documents = list(theme_documents)
         self.theme_error = theme_error
+        self.document_types = document_types or {}
         self.calls: list[tuple] = []
         self.roles: dict[str, list[str]] = defaultdict(list)  # method -> roles argument of each call
 
@@ -223,6 +224,10 @@ class FakeToolbox:
         self._record("list_person_documents", person_uid, list(concept_uids), similarity_threshold, limit)
         return [PersonDocument(d.uid, d.title, d.publication_date, list(d.concept_uids), list(d.roles), d.doc_type)
                 for d in self.person_documents[:limit]]
+
+    async def get_document_types(self, uids):
+        self._record("get_document_types", sorted(uids))
+        return {uid: self.document_types[uid] for uid in uids if uid in self.document_types}
 
     async def get_document_summaries(self, uids):
         self._record("get_document_summaries", list(uids))

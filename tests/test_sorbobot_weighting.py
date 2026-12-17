@@ -54,6 +54,44 @@ def test_period_weights_multiply_the_publications_of_the_period():
     assert scores(rows, open_ended, totals={"a": 1, "b": 1}) == {"b": 100, "a": 0}
 
 
+def test_period_weights_without_half_life_remove_the_decay():
+    rows = [evidence("a", "d1", "t1", date="2026"), evidence("b", "d2", "t1", date="2016")]
+    w = weighting(period_weights=[{"from": 2015, "to": 2019, "weight": 3}])
+    assert w.half_life == 0 and w.recency_off_for_periods
+    assert scores(rows, w, totals={"a": 1, "b": 1}) == {"b": 100, "a": round(100 * (1 / 3) ** 2)}
+    assert w.changed() == ["period_weights"] and w.as_dict()["recency_off_for_periods"] is True
+    explicit = weighting(period_weights=[{"from": 2015, "to": 2019, "weight": 3}], recency_half_life=5)
+    assert explicit.half_life == 5 and not explicit.recency_off_for_periods
+    assert "recency_off_for_periods" not in explicit.as_dict()
+
+
+def test_a_single_year_is_a_period():
+    rows = [evidence("a", "d1", "t1", date="2018"), evidence("b", "d2", "t1", date="2019")]
+    w = weighting(period_weights=[{"from": 2018, "to": 2018, "weight": 2}])
+    assert scores(rows, w, totals={"a": 1, "b": 1}) == {"a": 100, "b": round(100 * (1 / 2) ** 2)}
+
+
+@pytest.mark.parametrize("filters, period", [
+    ({"year_from": 2020}, {"from": 2015, "to": 2019, "weight": 3}),
+    ({"year_to": 2010}, {"from": 2015, "weight": 3}),
+    ({"year_from": 2000, "year_to": 2005}, {"to": 1999, "weight": 3}),
+])
+def test_a_period_outside_the_year_filter_is_ignored(filters, period):
+    w = weighting(**filters, period_weights=[period])
+    assert w.periods == () and len(w.ignored_periods) == 1
+    assert "period_weights" not in w.changed() and w.as_dict()["period_weights"] == []
+    assert w.as_dict()["ignored_periods"] == [w.ignored_periods[0].as_dict()]
+    assert w.half_life == 5.0 and not w.recency_off_for_periods
+
+
+def test_a_period_overlapping_the_year_filter_is_kept():
+    w = weighting(year_from=2018, period_weights=[{"from": 2015, "to": 2019, "weight": 3},
+                                                  {"from": 2010, "to": 2012, "weight": 2}])
+    assert [p.as_dict() for p in w.periods] == [{"from": 2015, "to": 2019, "weight": 3.0}]
+    assert [p.as_dict() for p in w.ignored_periods] == [{"from": 2010, "to": 2012, "weight": 2.0}]
+    assert w.changed() == ["year_from", "period_weights"] and w.recency_off_for_periods
+
+
 def test_type_weights_use_the_document_type():
     rows = [evidence("a", "d1", "t1", date="2026", doc_type="Thesis"),
             evidence("b", "d2", "t1", date="2026", doc_type="JournalArticle"),

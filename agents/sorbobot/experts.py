@@ -6,6 +6,7 @@ parallel, weighting and ranking.
 """
 
 import asyncio
+import dataclasses
 import logging
 import time
 from datetime import date
@@ -65,6 +66,8 @@ class ExpertSearch:
                 if widened:
                     evidence = widened
 
+        if semantic_rows and "type_weights" in weighting.changed():
+            semantic_rows = await self._typed(semantic_rows, {row.doc_uid for row in evidence})
         rows = evidence + semantic_rows
         totals = await self._toolbox.get_publication_counts(sorted({row.person_uid for row in rows}), AUTHORSHIP_ROLES)
         similarities = {t.uid: t.similarity for t in kept + siblings if t.similarity is not None}
@@ -114,6 +117,11 @@ class ExpertSearch:
         result["domains"] = [self._domain_dict(domain) for domain in domains]
         result["experts"] = experts
         return result
+
+    async def _typed(self, semantic_rows: list[EvidenceRow], known_uids: set[str]) -> list[EvidenceRow]:
+        types = await self._toolbox.get_document_types({row.doc_uid for row in semantic_rows} - known_uids)
+        return [dataclasses.replace(row, doc_type=types[row.doc_uid]) if row.doc_uid in types else row
+                for row in semantic_rows]
 
     @staticmethod
     def _domain_dict(domain: Domain) -> dict:

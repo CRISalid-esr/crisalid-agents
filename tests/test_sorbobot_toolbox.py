@@ -214,3 +214,15 @@ async def test_publications_by_theme_is_required_only_with_the_semantic_search()
         ("d1", "A title", 0.9, ["p1"])]
     assert tools[-1].calls == [{"semantic_theme": "theme", "semantic_theme_vector": [0.1, 0.2], "limit": 50,
                                 "use_abstract": True, "internal_only": True, "roles": "aut,ctb"}]
+
+
+async def test_document_types_are_optional_and_read_from_get_publication():
+    without = SorbobotToolbox(mcp_toolset(), 1.0)
+    assert await without.get_document_types(["d1"]) == {}
+    tool = FakeMCPTool("get-publication", [{"uid": "d1", "document_type": "ConferenceArticle"}])
+    failing = FakeMCPTool("get-publication", error=RuntimeError("down"))
+    toolbox = SorbobotToolbox(mcp_toolset() + [tool], 1.0)
+    assert await toolbox.get_document_types(["d1", "d1"]) == {"d1": "ConferenceArticle"}
+    assert tool.calls == [{"uid": "d1"}]
+    assert await SorbobotToolbox(mcp_toolset() + [failing], 1.0).get_document_types(["d1"]) == {}
+    assert await toolbox.get_document_types([]) == {}

@@ -131,6 +131,16 @@ async def test_a_plain_call_or_a_new_search_uses_the_llm_topic():
     assert new["topic"] == OTHER and "topic_reused" not in new
 
 
+async def test_default_weighting_values_do_not_make_a_follow_up():
+    tool, _ = expert_tool()
+    history = [tool_message({"topic": TOPIC, "facets": []})]
+    plain = await call(tool, history, topic=OTHER, ranking_method="weighted_relevance", recency_half_life=5,
+                       period_weights=[], type_weights={}, language="en")
+    assert plain["topic"] == OTHER and "topic_reused" not in plain
+    weighted = await call(tool, history, topic=OTHER, type_weights={"article": 2}, language="en")
+    assert weighted["topic"] == TOPIC and weighted["topic_reused"] is True
+
+
 async def test_a_follow_up_without_previous_search_uses_the_llm_topic():
     tool, _ = expert_tool()
     result = await call(tool, [HumanMessage(content="q")], topic=TOPIC, recency_half_life=0, language="en")

@@ -4,6 +4,7 @@ from agents.sorbobot.experts import ExpertSearch
 from agents.sorbobot.semantic import PSEUDO_DOMAIN_NAME, PSEUDO_DOMAIN_UID, SemanticSearch
 from agents.sorbobot.toolbox import GraphUnavailableError
 from agents.sorbobot.topics import TopicFinder
+from agents.sorbobot.weighting import parse_weighting
 from tests.sorbobot_fakes import FakeEmbedder, FakeTaxi, FakeToolbox, evidence, make_settings, theme_document
 
 TOPIC = "machine learning for medical imaging"
@@ -86,3 +87,29 @@ async def test_semantic_rows_use_the_query_similarity_and_the_document_score():
     assert [(r.person_uid, r.topic_uid, r.similarity, r.doc_type) for r in rows] == [
         ("carol", PSEUDO_DOMAIN_UID, 0.9, None),
     ]
+
+
+def conference_weighting():
+    return parse_weighting(type_weights={"conference": 3}, default_method="weighted_relevance", current_year=2026)
+
+
+async def test_a_type_weighting_types_the_documents_found_only_by_the_semantic_search():
+    toolbox = FakeToolbox(
+        topics={"t1"}, totals={"alice": 2, "carol": 1},
+        evidence=[evidence("alice", "d1", "t1", 0.9, "2024", doc_type="JournalArticle")],
+        theme_documents=[theme_document("d1", 0.95, "alice"), theme_document("d7", 0.9, "carol")],
+        document_types={"d1": "JournalArticle", "d7": "ConferenceArticle"},
+    )
+    plain = await search(toolbox).run(TOPIC)
+    assert not any(call[0] == "get_document_types" for call in toolbox.calls)
+    weighted = await search(toolbox).run(TOPIC, weighting=conference_weighting())
+    assert [call for call in toolbox.calls if call[0] == "get_document_types"] == [("get_document_types", ["d7"])]
+    scores = {e["person_uid"]: e["score"] for e in plain["experts"]}
+    weighted_scores = {e["person_uid"]: e["score"] for e in weighted["experts"]}
+    assert weighted_scores["carol"] > scores["carol"]
+
+
+async def test_documents_without_a_known_type_stay_other():
+    toolbox = FakeToolbox(topics={"t1"}, theme_documents=[theme_document("d7", 0.9, "carol")])
+    result = await search(toolbox).run(TOPIC, weighting=conference_weighting())
+    assert [e["person_uid"] for e in result["experts"]] == ["carol"]

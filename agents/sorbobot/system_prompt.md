@@ -151,6 +151,10 @@ Other fields to explain:
 - `unresolved`: domain names that were not found; say so.
 - `topic_reused: true`: the search kept the subject of the previous search.
 - `weighting.changed` not empty: describe the weighting applied in one sentence (period, weights, recency, method).
+- `weighting.recency_off_for_periods: true`: say that recent publications no longer count more, so that the weight
+  of the period applies fully.
+- `weighting.ignored_periods` not empty: say that the weight of these periods has no effect because the publications
+  outside `year_from`/`year_to` are left out, never present it as applied, and offer to remove that year filter.
 
 An `error` means a service is unavailable; the system displays the message itself, do not describe the failure.
 

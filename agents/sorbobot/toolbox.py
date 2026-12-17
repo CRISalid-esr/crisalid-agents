@@ -42,6 +42,8 @@ REQUIRED_TOOLS = (
 )
 # Needed only when the semantic search of find_domain_experts is enabled (SORBOBOT_SEMANTIC_CHANNEL).
 SEMANTIC_TOOL = "publications-by-theme"
+# Optional: gives the type of the documents found only by the semantic search when a type weighting is asked.
+DOCUMENT_TOOL = "get-publication"
 
 
 class GraphUnavailableError(Exception):
@@ -232,6 +234,20 @@ class SorbobotToolbox:
                 doc_type=row.get("doc_type") or None,
             ))
         return documents
+
+    async def get_document_types(self, uids) -> dict[str, str]:
+        uids = sorted(set(uids))
+        if not uids or DOCUMENT_TOOL not in self._tools:
+            return {}
+        answers = await asyncio.gather(*(self._rows(DOCUMENT_TOOL, uid=uid) for uid in uids), return_exceptions=True)
+        types = {}
+        for uid, rows in zip(uids, answers):
+            if isinstance(rows, Exception):
+                continue
+            document_type = next((row.get("document_type") for row in rows if row.get("document_type")), None)
+            if document_type:
+                types[uid] = str(document_type)
+        return types
 
     async def get_document_summaries(self, uids) -> dict[str, DocumentSummary]:
         if not uids:

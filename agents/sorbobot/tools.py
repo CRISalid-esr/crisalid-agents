@@ -21,7 +21,7 @@ from agents.sorbobot.i18n import Translator
 from agents.sorbobot.researchers import ResearcherSearch
 from agents.sorbobot.taxi import QueryTooShortError, TaxiUnavailableError
 from agents.sorbobot.toolbox import GraphUnavailableError
-from agents.sorbobot.weighting import WeightingError, parse_weighting
+from agents.sorbobot.weighting import DEFAULT_HALF_LIFE, WeightingError, parse_weighting
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +108,9 @@ def build_tools(experts: ExpertSearch, researchers: ResearcherSearch, domains: D
         To correct the domains of a previous answer, call again with the same `topic` and `facets` and the full
         lists of `exclude_domains` and `include_domains` (domain names, as displayed or as chosen by the user).
         To weight the score: `year_from`/`year_to` keep only the publications of that period; `period_weights`
-        is a list of {from, to, weight} multiplying the publications of a period; `recency_half_life` is the
-        half-life in years of the weight of a publication (5 by default, 0 for no decay); `type_weights` gives a
+        is a list of {from, to, weight} multiplying the publications of a period (a single year: from = to);
+        `recency_half_life` is the half-life in years of the weight of a publication (5 by default, 0 for no
+        decay, and no decay when `period_weights` is given without it); `type_weights` gives a
         weight per document type among article, book, chapter, conference, thesis and other; `ranking_method` is
         "weighted_relevance" or "count". Weights are between 0 and 10. `new_search`: true only when the user
         changes the subject."""
@@ -120,7 +121,10 @@ def build_tools(experts: ExpertSearch, researchers: ResearcherSearch, domains: D
                 "recency_half_life": recency_half_life, "type_weights": type_weights,
                 "ranking_method": ranking_method,
             }
-            follow_up = bool(exclude_domains or include_domains) or any(v is not None for v in weighting_args.values())
+            neutral = {"recency_half_life": DEFAULT_HALF_LIFE, "ranking_method": settings.ranking_method}
+            follow_up = bool(exclude_domains or include_domains) or any(
+                value not in (None, "", [], {}) and value != neutral.get(name)
+                for name, value in weighting_args.items())
             theme = (topic or "").strip()
             sub_themes = facets
             reused = False

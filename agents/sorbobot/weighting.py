@@ -51,6 +51,10 @@ class Period:
     def contains(self, year: int) -> bool:
         return (self.start is None or year >= self.start) and (self.end is None or year <= self.end)
 
+    def overlaps(self, start: int | None, end: int | None) -> bool:
+        return (self.end is None or start is None or self.end >= start) and (
+            self.start is None or end is None or self.start <= end)
+
     def as_dict(self) -> dict:
         return {"from": self.start, "to": self.end, "weight": self.weight}
 
@@ -64,6 +68,8 @@ class Weighting:
     half_life: float = DEFAULT_HALF_LIFE
     type_weights: dict[str, float] = field(default_factory=dict)
     default_method: str = "weighted_relevance"
+    ignored_periods: tuple[Period, ...] = ()
+    recency_off_for_periods: bool = False
 
     def keeps(self, year: int | None) -> bool:
         """Inside the period; an undated publication is excluded as soon as a bound is given."""
@@ -95,14 +101,14 @@ class Weighting:
             names.append("year_to")
         if self.periods:
             names.append("period_weights")
-        if self.half_life != DEFAULT_HALF_LIFE:
+        if self.half_life != DEFAULT_HALF_LIFE and not self.recency_off_for_periods:
             names.append("recency_half_life")
         if any(weight != 1.0 for weight in self.type_weights.values()):
             names.append("type_weights")
         return names
 
     def as_dict(self) -> dict:
-        return {
+        data = {
             "ranking_method": self.ranking_method,
             "year_from": self.year_from,
             "year_to": self.year_to,
@@ -111,6 +117,11 @@ class Weighting:
             "type_weights": dict(self.type_weights),
             "changed": self.changed(),
         }
+        if self.ignored_periods:
+            data["ignored_periods"] = [period.as_dict() for period in self.ignored_periods]
+        if self.recency_off_for_periods:
+            data["recency_off_for_periods"] = True
+        return data
 
 
 def _year(value, parameter: str, current_year: int) -> int | None:
@@ -161,7 +172,10 @@ def parse_weighting(*, year_from=None, year_to=None, period_weights=None, recenc
                 raise WeightingError("period_weights", f"a period starts after it ends: {item!r}")
             periods.append(Period(period_start, period_end, _weight(item["weight"], "period_weights")))
 
-    half_life = DEFAULT_HALF_LIFE
+    kept = tuple(period for period in periods if period.overlaps(start, end))
+    ignored = tuple(period for period in periods if not period.overlaps(start, end))
+
+    half_life = 0.0 if kept and recency_half_life is None else DEFAULT_HALF_LIFE
     if recency_half_life is not None:
         try:
             half_life = float(recency_half_life)
@@ -181,5 +195,6 @@ def parse_weighting(*, year_from=None, year_to=None, period_weights=None, recenc
                 raise WeightingError("type_weights", f"unknown document type {name!r}; types are {DOCUMENT_TYPES}")
             weights[key] = _weight(value, "type_weights")
 
-    return Weighting(ranking_method=method, year_from=start, year_to=end, periods=tuple(periods), half_life=half_life,
-                     type_weights=weights, default_method=default_method)
+    return Weighting(ranking_method=method, year_from=start, year_to=end, periods=kept, half_life=half_life,
+                     type_weights=weights, default_method=default_method, ignored_periods=ignored,
+                     recency_off_for_periods=bool(kept) and recency_half_life is None)
