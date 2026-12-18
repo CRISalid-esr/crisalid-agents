@@ -12,7 +12,7 @@ from agents.sorbobot.researchers import ResearcherSearch
 from agents.sorbobot.tools import build_tools
 from agents.sorbobot.topics import TopicFinder
 from common.agent import ToolResult
-from common.openwebui import tool_result_block
+from common.tool_rendering import tool_result_block
 from tests.fake_llm import ScriptedChatModel, tool_call_message
 from tests.sorbobot_fakes import FakeEmbedder, FakeTaxi, FakeToolbox, evidence, make_settings
 
