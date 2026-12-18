@@ -8,10 +8,11 @@ message without calling the LLM again.
 import json
 import logging
 from datetime import date
-from typing import Annotated, TypedDict
+from typing import Annotated
 
 from langchain_core.tools import tool
 from langgraph.prebuilt import InjectedState
+from typing_extensions import TypedDict
 
 from agents.sorbobot.config import SorbobotSettings
 from agents.sorbobot.domains import DomainExploration
