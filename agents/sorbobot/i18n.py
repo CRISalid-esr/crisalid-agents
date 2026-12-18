@@ -17,6 +17,7 @@ REQUIRED_KEYS = (
     "errors.graph_unavailable",
     "errors.llm_unavailable",
     "errors.llm_empty_response",
+    "errors.unverified_answer",
 )
 
 

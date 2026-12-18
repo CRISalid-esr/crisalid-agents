@@ -163,3 +163,66 @@ def test_connection_failures_and_missing_tools():
 
     with pytest.raises(MissingToolsError):
         asyncio.run(ToolboxConnection(None, "sorbobot", 1.0, factory=incomplete).acquire())
+
+
+async def test_roles_doc_type_laboratories_and_current_person():
+    tools = mcp_toolset(
+        list_concept_expert_evidence=[{"person_uid": "p1", "display_name": "P", "doc_uid": "d1", "doc_title": "T",
+                                       "publication_date": "2020", "topic_uid": TOPIC, "similarity": 0.8,
+                                       "doc_type": "Thesis"}],
+        get_person_publication_counts=[{"person_uid": "p1", "nb_publications_total": 3}],
+        list_person_research_concepts=[{"domain_uid": TOPIC, "domain_name": "Logic", "nb_publications": 4}],
+        list_person_top_documents=[{"doc_uid": "d1", "title": "T", "roles": ["aut", "ctb"], "doc_type": "Book"}],
+        search_person_by_name=[{"uid": "p1", "display_name": "P", "external": False, "score": 1,
+                                "laboratories": [{"uid": "u1", "short_labels": ["LAB"], "long_labels": ["Long lab"]},
+                                                 {"uid": "u2", "short_labels": [], "long_labels": ["Other lab"]},
+                                                 None]}],
+        get_current_person=[{"uid": "p1", "display_name": "P", "external": False}],
+    )
+    by_name = {tool.name: tool for tool in tools}
+    toolbox = SorbobotToolbox(tools, 1.0)
+    rows = await toolbox.list_expert_evidence([TOPIC], 0.5, "aut,ctb")
+    assert rows[0].doc_type == "Thesis" and by_name["list-concept-expert-evidence"].calls[0]["roles"] == "aut,ctb"
+    assert await toolbox.get_publication_counts(["p1"], "aut,ctb") == {"p1": 3}
+    assert by_name["get-person-publication-counts"].calls[0]["roles"] == "aut,ctb"
+    await toolbox.list_person_concepts("p1", 0.5, 5, "aut,ctb,ths,spk")
+    assert by_name["list-person-research-concepts"].calls[0]["roles"] == "aut,ctb,ths,spk"
+    docs = await toolbox.list_person_documents("p1", [TOPIC], 0.5, 5, "aut,ctb")
+    assert docs[0].doc_type == "Book" and docs[0].roles == ["aut", "ctb"]
+    assert by_name["list-person-top-documents"].calls[0]["roles"] == "aut,ctb"
+    persons = await toolbox.search_persons("p", 10)
+    assert persons[0].laboratories == ("LAB", "Other lab")
+    current = await toolbox.get_current_person()
+    assert current.uid == "p1" and by_name["get-current-person"].calls == [{}]
+    assert await SorbobotToolbox(mcp_toolset(), 1.0).get_current_person() is None
+
+
+async def test_publications_by_theme_is_required_only_with_the_semantic_search():
+    with pytest.raises(MissingToolsError, match="publications-by-theme"):
+        SorbobotToolbox(mcp_toolset(), 1.0, semantic=True)
+    assert "get-current-person" in REQUIRED_TOOLS
+    tools = mcp_toolset(semantic=True, publications_by_theme=[
+        {"uid": "d1", "score": 0.9, "publication_date": "2024", "titles": ["A title"],
+         "contributors": [{"uid": "p1", "name": "P One", "external": False},
+                          {"uid": "x", "name": "Ext", "external": True},
+                          {"uid": "p1", "name": "P One", "external": False}]},
+        {"uid": "d2", "score": None},
+    ])
+    toolbox = SorbobotToolbox(tools, 1.0, semantic=True)
+    documents = await toolbox.publications_by_theme("theme", [0.1, 0.2], 50, "aut,ctb")
+    assert [(d.uid, d.title, d.score, [c.uid for c in d.contributors]) for d in documents] == [
+        ("d1", "A title", 0.9, ["p1"])]
+    assert tools[-1].calls == [{"semantic_theme": "theme", "semantic_theme_vector": [0.1, 0.2], "limit": 50,
+                                "use_abstract": True, "internal_only": True, "roles": "aut,ctb"}]
+
+
+async def test_document_types_are_optional_and_read_from_get_publication():
+    without = SorbobotToolbox(mcp_toolset(), 1.0)
+    assert await without.get_document_types(["d1"]) == {}
+    tool = FakeMCPTool("get-publication", [{"uid": "d1", "document_type": "ConferenceArticle"}])
+    failing = FakeMCPTool("get-publication", error=RuntimeError("down"))
+    toolbox = SorbobotToolbox(mcp_toolset() + [tool], 1.0)
+    assert await toolbox.get_document_types(["d1", "d1"]) == {"d1": "ConferenceArticle"}
+    assert tool.calls == [{"uid": "d1"}]
+    assert await SorbobotToolbox(mcp_toolset() + [failing], 1.0).get_document_types(["d1"]) == {}
+    assert await toolbox.get_document_types([]) == {}

@@ -5,8 +5,9 @@ from dataclasses import dataclass, field
 
 from agents.sorbobot.config import TEXT_CHARS
 
-# Relator codes of the graph -> role names of the answers (§5.2), in display order (§7.4).
-ROLES = {"aut": "author", "ths": "thesis_supervisor", "spk": "speaker"}
+# Relator codes of the graph -> role names of the answers (§5.2), in display order (§7.4). ``ctb`` is the role recorded
+# when the source does not give one: the researcher is taken as an author.
+ROLES = {"aut": "author", "ctb": "author", "ths": "thesis_supervisor", "spk": "speaker"}
 ROLE_ORDER = ("author", "thesis_supervisor", "speaker", "other")
 
 
@@ -35,6 +36,7 @@ class EvidenceRow:
     publication_date: str | None
     topic_uid: str
     similarity: float
+    doc_type: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class PersonHit:
     display_name: str
     external: bool
     score: float
+    laboratories: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,6 +62,24 @@ class PersonDocument:
     publication_date: str | None
     concept_uids: list[str] = field(default_factory=list)
     roles: list[str] = field(default_factory=list)
+    doc_type: str | None = None
+
+
+@dataclass(frozen=True)
+class ThemeContributor:
+    uid: str
+    name: str
+
+
+@dataclass(frozen=True)
+class ThemeDocument:
+    """A document returned by the semantic search on titles and abstracts, with its internal authors."""
+
+    uid: str
+    title: str
+    publication_date: str | None
+    score: float
+    contributors: tuple[ThemeContributor, ...]
 
 
 @dataclass(frozen=True)
@@ -79,15 +100,35 @@ class Domain:
     nb_publications: int
     definition: str
 
-    def as_dict(self) -> dict:
-        return {
+    @property
+    def label(self) -> str:
+        return label_of(self.name, self.path)
+
+    def as_dict(self, with_path: bool = False) -> dict:
+        """The path is only given where it is displayed (the domain exploration)."""
+        data = {
             "tag": self.tag,
             "uid": self.uid,
             "name": self.name,
-            "path": self.path,
+            "label": self.label,
             "nb_publications": self.nb_publications,
             "definition": self.definition,
         }
+        if with_path:
+            data["path"] = self.path
+        return data
+
+
+_SUBFIELD_SEGMENT = re.compile(r"^(.*?)\s*\[SubField\]$")
+
+
+def label_of(name: str, path: str) -> str:
+    """``<name> (<SubField>)``: the name followed by the SubField of its taxonomy path; the name alone without one."""
+    for segment in reversed(str(path or "").split(" > ")):
+        match = _SUBFIELD_SEGMENT.match(segment.strip())
+        if match and match.group(1) and match.group(1) != name:
+            return f"{name} ({match.group(1)})"
+    return name
 
 
 def as_number(value) -> float | None:
@@ -138,7 +179,12 @@ def tag_key(value: str) -> int:
     return int(digits) if digits.isdigit() else 0
 
 
+_TRAILING_BLOCK = re.compile(r"\s*(\([^()]*\)|\[[^\[\]]*\])[\W_]*$")
+
+
 def work_key(title, fallback: str) -> str:
-    """Two documents with the same title are one work (two records of one book, for example)."""
-    normalised = re.sub(r"[\W_]+", " ", str(title or "").lower()).strip()
+    """Two documents with the same title are one work (two records of one book, for example). A final block in
+    parentheses or brackets (an edition, a language, a series) is ignored, even when punctuation follows it."""
+    text = _TRAILING_BLOCK.sub("", str(title or ""))
+    normalised = re.sub(r"[\W_]+", " ", text.lower()).strip()
     return normalised or fallback

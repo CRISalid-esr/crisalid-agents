@@ -6,10 +6,18 @@ import logging
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.runnables import Runnable
 
 from agents.sorbobot.models import ROLES, PersonDocument
 
 logger = logging.getLogger(__name__)
+
+
+def judge_model(llm: BaseChatModel, seed: int | None) -> Runnable:
+    """The model of both judges: deterministic sampling (temperature 0, and the seed when one is set). The model that
+    writes the answers is not changed."""
+    settings = {"temperature": 0} if seed is None else {"temperature": 0, "seed": seed}
+    return llm.bind(**settings)
 
 
 def first_json_object(raw: str) -> dict | None:
@@ -53,7 +61,7 @@ def parse_scores(raw: str, count: int) -> dict[int, float] | None:
     return scores or None
 
 
-async def ask_scores(llm: BaseChatModel, system_prompt: str, question: str, items: list[str],
+async def ask_scores(llm: Runnable, system_prompt: str, question: str, items: list[str],
                      timeout_seconds: float) -> dict[int, float] | None:
     """Item number (from 1) -> score, or None when the judge fails, is too slow or answers something unreadable."""
     listing = "\n".join(f"{number}. {item}" for number, item in enumerate(items, 1))
@@ -81,7 +89,7 @@ async def ask_scores(llm: BaseChatModel, system_prompt: str, question: str, item
 class TopicJudge:
     """Scores taxonomy topics, each described by its path, against the question."""
 
-    def __init__(self, llm: BaseChatModel, prompt: str, timeout_seconds: float):
+    def __init__(self, llm: Runnable, prompt: str, timeout_seconds: float):
         self._llm = llm
         self._prompt = prompt
         self._timeout_seconds = timeout_seconds
@@ -95,7 +103,7 @@ class TopicJudge:
 class PublicationJudge:
     """Picks the publications of a researcher that help most to answer the question."""
 
-    def __init__(self, llm: BaseChatModel, prompt: str, timeout_seconds: float):
+    def __init__(self, llm: Runnable, prompt: str, timeout_seconds: float):
         self._llm = llm
         self._prompt = prompt
         self._timeout_seconds = timeout_seconds
