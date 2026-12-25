@@ -208,3 +208,10 @@ def test_json_string_input():
 def test_constraints_absent(output):
     assert "UNIQUENESS" not in output
     assert "person_uid_unique" not in output
+
+
+def test_static_schema_is_unwrapped():
+    markdown = "# CRISalid graph schema\n\n- `(:Document)-[:HAS_TITLE]->(:Literal)`"
+    row = {"schema": f"\n{markdown}\n"}
+    assert compact_schema(json.dumps([row])) == markdown
+    assert compact_schema(json.dumps(row)) == markdown

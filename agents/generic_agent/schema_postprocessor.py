@@ -69,6 +69,11 @@ def compact_schema(raw: dict | str) -> str:
     if isinstance(raw, str):
         raw = json.loads(raw)
 
+    # Static schema served by the toolbox: already compact Markdown, wrapped in a result row.
+    row = raw[0] if isinstance(raw, list) and len(raw) == 1 else raw
+    if isinstance(row, dict) and isinstance(row.get("schema"), str):
+        return row["schema"].strip()
+
     seen_fingerprints: dict[frozenset, str] = {}
     node_lines: list[str] = []
 
