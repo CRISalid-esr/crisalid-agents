@@ -33,10 +33,10 @@ In the CRISalid knowledge graph, our institution has created a hierarchy of **Or
   - **HAS_DESCRIPTION** → TextLiteral (free-text description)
 
   Relationships between OrganizationUnit nodes:
-  - **PART_OF** — structural inclusion: e.g. a faculty inside a university, a team inside a research unit. Carries optional `start_date` and `end_date` properties.
+  - **PART_OF** — structural inclusion: e.g. a faculty inside a university, a team inside a research unit. May carry optional `start_date` and `end_date` properties, often absent.
   - **MEMBER_OF** (between OrganizationUnit nodes) — used for two distinct purposes:
     - **French supervision** (*tutelle*): the relationship between a research unit and a supervising institution (university, CNRS, etc.). Only this kind of MEMBER_OF carries the optional `position` property with values `main_supervision`, `associated_supervision`, or `participating_supervision`, plus optional `start_date` / `end_date`.
-    - **Structural membership without supervision**: e.g. a team belonging to an axis, or a unit hosted by a department. These MEMBER_OF edges carry `start_date` / `end_date` but no `position`.
+    - **Structural membership without supervision**: e.g. a team belonging to an axis, or a unit hosted by a department. These MEMBER_OF edges have no `position`; they may carry optional `start_date` / `end_date`, often absent.
 
   It then built **Person** nodes with the attribute `external` set to `False` from its own people registry. These persons are linked by **MEMBER_OF** relations to OrganizationUnits (ResearchUnits, but also InstitutionSubdivisions, DoctoralSchools and other units) and by **EMPLOYED_AT** relations to Institutions. They have identifiers (**HAS_IDENTIFIER**) which are **AgentIdentifier** nodes. These identifiers were used to harvest publications from external sources, notably bibliographic databases such as Hal, OpenAlex, ScanR, or IdRef. The harvesting process created **SourceRecord** nodes, linked by a **HARVESTED_FOR** relation to the persons.
   SourceRecords are linked to an entire source layer that represents bibliographic references exactly as they appear in the external databases. They are linked to **SourceContribution**, **SourceIdentifier**, **SourceIssue**, **SourceJournal**, etc., but you will generally not need this source layer to answer questions, unless the question specifically concerns bibliographic references as they exist in the external databases, or publication identifiers.
@@ -71,6 +71,7 @@ In the CRISalid knowledge graph, our institution has created a hierarchy of **Or
     - our own structures (OrganizationUnit, mostly ResearchUnit): `host_structure` (the laboratory where the project is carried out), `managing_structure`;
     - partner organisations of a granted funding (AuthorityOrganization): `coordinator`, `beneficiary`, `affiliated_entity`, `associated_partner`.
   - The contribution of an organisation belongs to one funding: `(:ProjectContribution)-[:ASSOCIATED_TO]->(:Funding)`. A laboratory hosting two fundings of the same project therefore has two contributions to it: count `DISTINCT` projects. Contributions of persons have no ASSOCIATED_TO.
+  - Principal investigators and host structures are recorded from the funding application on, whatever its outcome: a researcher or a laboratory may be linked in the same way to funded projects, to pending applications and to refused ones. When you list or count the projects of a person or a structure, check the status of each project and of its fundings (see below), and tell funded projects apart from applications.
   - ProjectContribution nodes also carry the **Contribution** label. When you look for publication co-authors through Contribution nodes, anchor the pattern on a Document or exclude `ProjectContribution`.
 
   *Fundings*
@@ -104,7 +105,7 @@ In the CRISalid knowledge graph, our institution has created a hierarchy of **Or
   LIMIT 20
   ```
 
-  Example, the projects of a researcher (replace PERSON_UID with the uid returned by search-person-by-name), including those where they take part in a work package only:
+  Example, the projects of a researcher (replace PERSON_UID with the uid returned by search-person-by-name), including those where they take part in a work package only; `funded` separates funded projects from applications:
 
   ```cypher
   MATCH (person:Person {uid: 'PERSON_UID'})-[:HAS_CONTRIBUTION]->(c:ProjectContribution)-[:HAS_TARGET]->(target:Project)
@@ -112,8 +113,11 @@ In the CRISalid knowledge graph, our institution has created a hierarchy of **Or
   WHERE NOT (project)-[:IS_PART_OF]->()
   OPTIONAL MATCH (project)-[:HAS_NAME]->(n:Literal)
   OPTIONAL MATCH (project)-[:FUNDED_BY]->(f:Funding)
-  RETURN project.acronym AS acronym, collect(DISTINCT n.value)[0] AS name, collect(DISTINCT c.role) AS roles,
-    project.status AS status, collect(DISTINCT f.status) AS funding_statuses
+  WITH project, collect(DISTINCT n.value)[0] AS name, collect(DISTINCT c.role) AS roles,
+    collect(DISTINCT f.status) AS funding_statuses
+  RETURN project.acronym AS acronym, name, roles, project.status AS status, funding_statuses,
+    any(s IN funding_statuses WHERE s IN ['granted', 'ongoing', 'completed']) AS funded
+  ORDER BY funded DESC
   ```
 
   Example, which laboratories obtained the most funding (an amount of 0 means that it is not known; the totals of several laboratories must not be added up, as partners of a project share its amount):
